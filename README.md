@@ -1,5 +1,4 @@
 # Local Docs Q&A API
-*(was: CloudShip GenAI Service)*
 
 ## What it does
 Answers questions from your own documents using a model on your own computer. No API key, no cloud bill.
