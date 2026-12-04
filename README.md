@@ -1,38 +1,21 @@
-# CloudShip GenAI Service
+# Local Docs Q&A API
+*(was: CloudShip GenAI Service)*
 
-> **Runs fully local; no API keys, no paid services. Load test: 442 requests, 0 failures, p95 46 ms, 99.9% served from cache (5 users, 3 min, 120 paraphrased queries, warm cache).**
+## What it does
+Answers questions from your own documents using a model on your own computer. No API key, no cloud bill.
 
-A FastAPI service that answers from your documents with a self-hosted `qwen2.5:3b` (Ollama), vectors in a local Qdrant. No LLM API key, no per-token bill, no cloud account.
+## Result (load test, local CPU)
+- 442 requests, 0 failures
+- 46 ms p95 reply time
+- 99.9% of replies came from the cache
 
-**Requirements**
-- Python 3.11+, Docker.
-- Ollama with `qwen2.5:3b` pulled (on the host, or as the compose container).
-- A knowledge base to ingest (text, PDF or docx files in a local folder; `kb/` ships with one sample).
-- 100+ test queries including paraphrases (`loadtest/queries.txt` holds 120, built from 24 phrasings x 5 prefixes).
+Read this as the fast path: the cache was warm and all 120 questions were rewordings of one topic. A brand-new answer takes seconds.
 
-**Open-source utilities**
-- Ollama `qwen2.5:3b` (LLM), Qdrant + FastEmbed `bge-small` (vectors, cache), LangChain (retriever), LlamaIndex (load and chunk).
-- FastAPI + Pydantic (API), Locust (load test), Docker.
+## How it works
+Question → check key and rate limit → look for a similar earlier question → if found, return it; if not, fetch the top 4 document pieces → model answers from them or says "I don't know" → save → log the time.
 
-**Working amongst components**
-```
-POST /query -> key + rate limit -> semantic cache -> hit: answer | miss: Qdrant top 4 -> qwen2.5:3b -> answer + cache
-```
-1. `docker compose` runs `qdrant` and `app` (FastAPI), plus an `ollama` container unless you use your host Ollama.
-2. `/query` checks the API key and a per-minute rate limit.
-3. A similar earlier question (score >= `CACHE_THRESHOLD`) returns the cached answer with 0 tokens.
-4. Otherwise the top 4 chunks go to the model, which must answer only from them or say "I don't know".
-5. Every request logs source, tokens, cost and latency as one JSON line.
-
-**Details to know**
-- No keys needed: the API key is a plain env var (`dev-key` in `docker-compose.yml`); change it for anything shared.
-- `cost` in the log = seconds x `COST_PER_SEC`. The default is a cloud estimate; set `COST_PER_SEC=0` for local use.
-- "I don't know" answers are never cached.
-- Cache threshold defaults to 0.92 and must be tuned on your own queries, not guessed.
-- CPU only: the first start downloads the embedding model and the first request loads the LLM, so wait for readiness before load testing.
-- The load-test queries all cover one topic (the sample `kb/password.md`), so the cache hit rate is high by design; it says nothing about a mixed workload.
-
-**Simplified working:** ingest -> query -> cache or (retrieve + model) -> log latency.
+## Built with
+Python, FastAPI, Ollama (qwen2.5:3b), Qdrant, LangChain, Locust, Docker
 
 ## Run locally
 ```bash
@@ -78,51 +61,7 @@ E
 ```
 Quote a result only if `failures` is 0.
 
-## Results
-
-Measured with the Load test block below: local CPU, host Ollama `qwen2.5:3b`, one-document knowledge base, 5 users for 3 minutes.
-
-| Metric | Value |
-|---|---|
-| Requests / failures | 442 / 0 |
-| p95 latency (from app log) | 46 ms |
-| Repeat queries served from cache | 99.9% |
-| Queries in the test | 120 distinct paraphrases of one topic |
-
-Read these as cache-path numbers: the cache was already warm from earlier runs and all queries share one topic, so almost nothing reached the model. A fresh (uncached) answer takes seconds on CPU and was not part of this p95. The app log held 888 lines for 442 requests (each request logged twice), which does not change the percentages.
-
-## API
-| Route | Does |
-|---|---|
-| `POST /query` | header `x-api-key`, body `{"q": "..."}` -> answer, source (`cache` or `agent`), latency_ms |
-| `GET /health` | liveness (does not check Qdrant or Ollama) |
-
-Settings (env): `API_KEY`, `QDRANT_URL`, `QDRANT_KEY`, `OLLAMA_URL`, `OLLAMA_MODEL`, `CACHE_THRESHOLD`, `RATE_PER_MIN`, `COST_PER_SEC`.
-
-## Troubleshooting
-| Error | Cause | Fix |
-|---|---|---|
-| `port is already allocated` on 6333 | Another project's Qdrant holds the port | `docker stop $(docker ps -q --filter publish=6333)` |
-| `address already in use` on 11434 | Ollama is already running | Use it: see "Use the Ollama you already have" |
-| Ingest on the host hangs or is very slow | Heavy Python imports on the host | Ingest inside the container (see Run locally) |
-| `Connection refused` from ingest or Locust | Qdrant or app not ready yet | Wait for the two `until curl` lines to finish |
-| `Internal Server Error` on `/query` | Nothing ingested, so collection `kb` is missing | Run the ingest line |
-| `KeyError: 'QDRANT_URL'` or `'API_KEY'` | Env var not set | Set it (compose sets it for the containers) |
-| `401 bad key` | `x-api-key` header missing or wrong | Send the `API_KEY` value |
-| `429 rate limit` | More than `RATE_PER_MIN` (default 30) per minute | Wait, or raise `RATE_PER_MIN` |
-| Model not found or first request very slow | Model not pulled yet, or still loading | Pull the model, then retry |
-
-## Safety
-API key and rate limit on `/query`, query length capped at 500 characters, no cloud credentials anywhere in the project.
-
-## When NOT to use an agent
-Fixed-answer lookups, hard latency budgets, or flows a plain search or SQL query already solves.
-
 ## Limits
-- The rate limiter keeps counts in memory, so it resets on restart.
-- `qwen2.5:3b` is under the Qwen Research License (non-commercial); for commercial use switch `OLLAMA_MODEL` and the pull command to an Apache 2.0 model such as `qwen2.5:1.5b` or `qwen2.5:7b`.
-- Small model: answers can be wrong or too cautious ("I don't know"); check them on your own queries.
-- Load-test numbers are local CPU numbers, not cloud numbers, and measure the cache path (see Results).
-
-## Files
-`app/main.py` API, key, rate limit · `app/agent.py` retrieve and ask the model · `app/store.py` retriever · `app/cache.py` semantic cache · `app/ingest.py` local folder to Qdrant · `ollama/Dockerfile` Ollama image · `docker-compose.yml` local stack · `loadtest/locustfile.py` and `loadtest/queries.txt` load test
+- The model licence (Qwen research) is non-commercial; swap to an Apache 2.0 model for commercial use.
+- The rate limiter resets on restart.
+- Small model: answers can be wrong or too cautious.
